@@ -5,7 +5,6 @@ import { useNavigate } from 'react-router-dom'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useMutation } from '@tanstack/react-query'
 
 export default function InternsPage({
   navigate,
@@ -45,7 +44,9 @@ export default function InternsPage({
     if (email) {
       setIsSendingWelcomeEmail(true)
       try {
-        await sendWelcomeEmail({ email, name })
+        await supabase.functions.invoke('send-welcome-email', {
+          body: { email, name }
+        })
       } catch (err) {
         console.error('Failed to send welcome email:', err)
       } finally {
@@ -75,17 +76,6 @@ export default function InternsPage({
     fetchInterns()
     setEditingId(null)
   }
-
-  // Send welcome email mutation
-  const { mutate: sendWelcomeEmail, isPending: isSendingWelcomeEmailMutation } = useMutation({
-    mutationFn: async ({ email, name }: { email: string; name: string }) => {
-      const { data, error } = await supabase.functions.invoke('send-welcome-email', {
-        body: { email, name }
-      })
-      if (error) throw error
-      return data
-    }
-  })
 
   return (
     <div className="interns-page min-h-screen">
@@ -183,14 +173,12 @@ export default function InternsPage({
               <h3 className="text-sm font-medium mb-3">Edit Intern</h3>
               <form
                 onSubmit={
-                  handleEdit
-                    ? (e: React.FormEvent) => {
-                        e.preventDefault()
-                        if (editingId && editName && editEmail) {
-                          handleEdit(editingId, editName, editEmail)
-                        }
-                      }
-                    : null}
+                  (e: React.FormEvent) => {
+                    e.preventDefault()
+                    if (editingId && editName && editEmail) {
+                      handleEdit(editingId, editName, editEmail)
+                    }
+                  }
                 }
                 className="space-y-3"
               >

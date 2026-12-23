@@ -19,8 +19,9 @@ export default function TasksPage({
   const [selectedIntern, setSelectedIntern] = useState<any>(null)
   const [internName, setInternName] = useState('')
   const [internEmail, setInternEmail] = useState('')
+  const [interns, setInterns] = useState<any[]>([])
 
-  // Fetch tasks
+  // Fetch tasks and interns
   const { data: tasksData, refetch } = useQuery({
     queryKey: ['tasks'],
     queryFn: async () => {
@@ -33,6 +34,17 @@ export default function TasksPage({
   useEffect(() => {
     setTasks(tasksData || [])
   }, [tasksData])
+
+  // Fetch interns
+  useEffect(() => {
+    fetchInterns()
+  }, [])
+
+  const fetchInterns = async () => {
+    const { data, error } = await supabase.from('interns').select('*')
+    if (error) throw error
+    setInterns(data as any[])
+  }
 
   // Create task mutation
   const handleCreate = async (e: React.FormEvent) => {

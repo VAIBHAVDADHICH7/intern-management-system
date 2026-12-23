@@ -1,194 +1,345 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import {
+  CheckCircledIcon,
+  FileTextIcon,
+  PersonIcon,
+  ReloadIcon,
+} from '@radix-ui/react-icons'
 import { supabase } from '../lib/supabase'
-
-interface InternMetrics {
-  total: number
-  active: number
-  graduated: number
-}
-
-interface TaskStats {
-  total: number
-  open: number
-  inProgress: number
-  completed: number
-}
-
-interface SubmissionStats {
-  total: number
-  graded: number
-  pending: number
-}
+import type { Intern, Submission, Task } from '../types/database'
+import { StatusBadge } from '../components/StatusBadge'
+import { AlertBanner } from '../components/AlertBanner'
 
 export default function Dashboard() {
   const [view, setView] = useState<'interns' | 'tasks' | 'submissions'>('interns')
-  const { data: interns = [] } = useQuery({
+
+  const internsQuery = useQuery({
     queryKey: ['dashboard-interns'],
     queryFn: async () => {
-      const { data, error } = await supabase.from('interns').select('*')
+      const { data, error } = await supabase
+        .from('interns')
+        .select('*')
+        .order('name', { ascending: true })
       if (error) throw error
-      return data
+      return (data ?? []) as Intern[]
     },
   })
-  const { data: tasks = [] } = useQuery({
+
+  const tasksQuery = useQuery({
     queryKey: ['dashboard-tasks'],
     queryFn: async () => {
       const { data, error } = await supabase.from('tasks').select('*')
       if (error) throw error
-      return data
+      return (data ?? []) as Task[]
     },
   })
-  const { data: submissions = [] } = useQuery({
+
+  const submissionsQuery = useQuery({
     queryKey: ['dashboard-submissions'],
     queryFn: async () => {
       const { data, error } = await supabase.from('submissions').select('*')
       if (error) throw error
-      return data
+      return (data ?? []) as Submission[]
     },
   })
 
-  // Compute metrics
-  const metrics = {
-    interns: {
-      total: interns.length,
-      active: interns.filter((i: any) => i.status === 'active').length,
-      graduated: interns.filter((i: any) => i.status === 'graduated').length,
-    } as InternMetrics,
+  const interns = useMemo(() => internsQuery.data ?? [], [internsQuery.data])
+  const tasks = useMemo(() => tasksQuery.data ?? [], [tasksQuery.data])
+  const submissions = useMemo(
+    () => submissionsQuery.data ?? [],
+    [submissionsQuery.data]
+  )
 
-    tasks: {
-      total: tasks.length,
-      open: tasks.filter((t: any) => t.status === 'open').length,
-      inProgress: tasks.filter((t: any) => t.status === 'in-progress').length,
-      completed: tasks.filter((t: any) => t.status === 'completed').length,
-    } as TaskStats,
+  const internById = useMemo(
+    () => new Map(interns.map((intern) => [intern.id, intern])),
+    [interns]
+  )
+  const taskById = useMemo(
+    () => new Map(tasks.map((task) => [task.id, task])),
+    [tasks]
+  )
 
-    submissions: {
-      total: submissions.length,
-      graded: submissions.filter((s: any) => s.graded).length,
-      pending: submissions.filter((s: any) => !s.graded).length,
-    } as SubmissionStats,
-  } as const
+  const metrics = useMemo(
+    () => ({
+      interns: {
+        total: interns.length,
+        active: interns.filter((i) => i.status === 'active').length,
+        graduated: interns.filter((i) => i.status === 'graduated').length,
+      },
+      tasks: {
+        total: tasks.length,
+        open: tasks.filter((t) => t.status === 'open').length,
+        inProgress: tasks.filter((t) => t.status === 'in-progress').length,
+        completed: tasks.filter((t) => t.status === 'completed').length,
+      },
+      submissions: {
+        total: submissions.length,
+        graded: submissions.filter((s) => s.graded).length,
+        pending: submissions.filter((s) => !s.graded).length,
+      },
+    }),
+    [interns, tasks, submissions]
+  )
 
-  const handleViewChange = (view: 'interns' | 'tasks' | 'submissions') => {
-    setView(view)
+  const firstError =
+    internsQuery.error || tasksQuery.error || submissionsQuery.error
+  const isLoading =
+    internsQuery.isLoading || tasksQuery.isLoading || submissionsQuery.isLoading
+
+  const handleRefresh = () => {
+    void internsQuery.refetch()
+    void tasksQuery.refetch()
+    void submissionsQuery.refetch()
   }
 
   return (
-    <div className="dashboard min-h-screen bg-gray-50">
-      <header className="bg-white border-b shadow">
-        <div className="max-w-7xl mx-auto px-6 py-4">
-          <h1 className="text-3xl font-bold">Dashboard</h1>
-          <div className="flex items-center gap-4 text-sm text-gray-600">
-            <span>Welcome!</span>
+    <div>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Dashboard</h1>
+          <p className="page-description">
+            Live overview of intern progress, assigned tasks, and submission reviews
+          </p>
+        </div>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={handleRefresh}
+          disabled={isLoading}
+        >
+          <ReloadIcon className={isLoading ? 'spin' : undefined} />
+          Refresh
+        </button>
+      </div>
+
+      {firstError && (
+        <AlertBanner variant="warning">
+          Could not load workspace metrics:{' '}
+          {firstError instanceof Error
+            ? firstError.message
+            : 'Database tables may not be created yet.'}
+        </AlertBanner>
+      )}
+
+      <div className="stats-grid">
+        <div className="stat-card">
+          <div className="stat-top">
+            <span className="stat-label">Total Interns</span>
+            <span className="stat-icon">
+              <PersonIcon />
+            </span>
+          </div>
+          <div className="stat-value">{metrics.interns.total}</div>
+          <div className="stat-meta">
+            <span className="stat-chip">Active: {metrics.interns.active}</span>
+            <span className="stat-chip">Graduated: {metrics.interns.graduated}</span>
+          </div>
+        </div>
+
+        <div className="stat-card">
+          <div className="stat-top">
+            <span className="stat-label">Tasks</span>
+            <span className="stat-icon">
+              <CheckCircledIcon />
+            </span>
+          </div>
+          <div className="stat-value">{metrics.tasks.total}</div>
+          <div className="stat-meta">
+            <span className="stat-chip">Open: {metrics.tasks.open}</span>
+            <span className="stat-chip">In Progress: {metrics.tasks.inProgress}</span>
+            <span className="stat-chip">Done: {metrics.tasks.completed}</span>
+          </div>
+        </div>
+
+        <div className="stat-card">
+          <div className="stat-top">
+            <span className="stat-label">Submissions</span>
+            <span className="stat-icon">
+              <FileTextIcon />
+            </span>
+          </div>
+          <div className="stat-value">{metrics.submissions.total}</div>
+          <div className="stat-meta">
+            <span className="stat-chip">Graded: {metrics.submissions.graded}</span>
+            <span className="stat-chip">Pending: {metrics.submissions.pending}</span>
+          </div>
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">Recent Activity</h2>
+            <p className="card-subtitle">
+              Switch views to inspect current records across each entity
+            </p>
+          </div>
+          <div className="segmented" role="tablist" aria-label="Dashboard overview">
             <button
-              onClick={() => supabase.auth.signOut()}
-              className="hidden sm:inline-block py-1 px-3 bg-red-100 text-red-800 rounded"
+              type="button"
+              role="tab"
+              aria-selected={view === 'interns'}
+              onClick={() => setView('interns')}
+              className={`segmented-btn ${view === 'interns' ? 'is-active' : ''}`}
             >
-              Sign Out
+              Interns ({interns.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={view === 'tasks'}
+              onClick={() => setView('tasks')}
+              className={`segmented-btn ${view === 'tasks' ? 'is-active' : ''}`}
+            >
+              Tasks ({tasks.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={view === 'submissions'}
+              onClick={() => setView('submissions')}
+              className={`segmented-btn ${view === 'submissions' ? 'is-active' : ''}`}
+            >
+              Submissions ({submissions.length})
             </button>
           </div>
         </div>
-      </header>
 
-      <main className="max-w-7xl mx-auto p-6">
-        {/* Metrics Summary */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-8">
-          {/* Interns Card */}
-          <div className="bg-white rounded-lg p-6 shadow-sm">
-            <h3 className="text-semibold">{metrics.interns.total} Interns</h3>
-            <p className="text-gray-500">Active: {metrics.interns.active}</p>
-            <p className="text-gray-500">Graduated: {metrics.interns.graduated}</p>
-          </div>
-
-          {/* Tasks Card */}
-          <div className="bg-white rounded-lg p-6 shadow-sm">
-            <h3 className="text-semibold">{metrics.tasks.total} Tasks</h3>
-            <p className="text-gray-500">Open: {metrics.tasks.open}</p>
-            <p className="text-gray-500">In Progress: {metrics.tasks.inProgress}</p>
-            <p className="text-gray-500">Completed: {metrics.tasks.completed}</p>
-          </div>
-
-          {/* Submissions Card */}
-          <div className="bg-white rounded-lg p-6 shadow-sm">
-            <h3 className="text-semibold">{metrics.submissions.total} Submissions</h3>
-            <p className="text-gray-500">Graded: {metrics.submissions.graded}</p>
-            <p className="text-gray-500">Pending: {metrics.submissions.pending}</p>
-          </div>
-        </div>
-
-        {/* View Tabs */}
-        <div className="grid grid-cols-3 gap-2 mb-8">
-          <button
-            onClick={() => handleViewChange('interns')}
-            className={`px-4 py-2 rounded ${view === 'interns' ? 'bg-blue-600 text-white' : 'bg-gray-200 text-gray-700'}`}
-          >
-            Interns
-          </button>
-          <button
-            onClick={() => handleViewChange('tasks')}
-            className={`px-4 py-2 rounded ${view === 'tasks' ? 'bg-blue-600 text-white' : 'bg-gray-200 text-gray-700'}`}
-          >
-            Tasks
-          </button>
-          <button
-            onClick={() => handleViewChange('submissions')}
-            className={`px-4 py-2 rounded ${view === 'submissions' ? 'bg-blue-600 text-white' : 'bg-gray-200 text-gray-700'}`}
-          >
-            Submissions
-          </button>
-        </div>
-
-        {/* Content based on view */}
         {view === 'interns' && (
-          <div className="bg-white rounded-lg p-6 shadow-sm">
-            <h2 className="text-xl font-bold mb-4">Interns Overview</h2>
-            <ul className="space-y-3">
-              {interns.map((intern: any) => (
-                <li key={intern.id} className="flex items-center justify-between">
-                  <span className="font-medium">{intern.name}</span>
-                  <span className="text-sm text-gray-500">{intern.email}</span>
-                </li>
-              ))}
-              {interns.length === 0 && <p className="text-gray-500">No interns found.</p>}
-            </ul>
+          <div className="table-wrap">
+            {interns.length === 0 ? (
+              <div className="empty-state">
+                <p className="empty-state-title">No interns yet</p>
+                <p className="empty-state-desc">
+                  Add interns from the Interns section to see them here.
+                </p>
+              </div>
+            ) : (
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Intern</th>
+                    <th>Email</th>
+                    <th>Hire Date</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {interns.map((intern) => (
+                    <tr key={intern.id}>
+                      <td className="cell-primary">{intern.name}</td>
+                      <td>{intern.email}</td>
+                      <td>{intern.hire_date || '—'}</td>
+                      <td>
+                        <StatusBadge value={intern.status || 'active'} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </div>
         )}
 
         {view === 'tasks' && (
-          <div className="bg-white rounded-lg p-6 shadow-sm">
-            <h2 className="text-xl font-bold mb-4">Tasks Overview</h2>
-            <ul className="space-y-3">
-              {tasks.map((task: any) => (
-                <li key={task.id} className="flex items-center justify-between">
-                  <span className="font-medium">{task.title}</span>
-                  <span className="text-sm text-gray-500">{task.status}</span>
-                </li>
-              ))}
-              {tasks.length === 0 && <p className="text-gray-500">No tasks found.</p>}
-            </ul>
+          <div className="table-wrap">
+            {tasks.length === 0 ? (
+              <div className="empty-state">
+                <p className="empty-state-title">No tasks yet</p>
+                <p className="empty-state-desc">
+                  Assign tasks from the Tasks section to track progress.
+                </p>
+              </div>
+            ) : (
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Title</th>
+                    <th>Assigned To</th>
+                    <th>Due Date</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {tasks.map((task) => {
+                    const assignee = task.assigned_to
+                      ? internById.get(task.assigned_to)
+                      : undefined
+                    return (
+                      <tr key={task.id}>
+                        <td>
+                          <div className="cell-primary">{task.title}</div>
+                          {task.description && (
+                            <div className="cell-secondary">{task.description}</div>
+                          )}
+                        </td>
+                        <td>{assignee ? assignee.name : 'Unassigned'}</td>
+                        <td>{task.due_date || '—'}</td>
+                        <td>
+                          <StatusBadge value={task.status || 'open'} />
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            )}
           </div>
         )}
 
         {view === 'submissions' && (
-          <div className="bg-white rounded-lg p-6 shadow-sm">
-            <h2 className="text-xl font-bold mb-4">Submissions Overview</h2>
-            <ul className="space-y-3">
-              {submissions.map((submission: any) => (
-                <li key={submission.id} className="flex items-center justify-between">
-                  <span className="font-medium">
-                    {submission.interns?.name || 'Unknown intern'}
-                  </span>
-                  <span className="text-sm text-gray-500">
-                    {submission.graded ? 'Graded' : 'Pending'}
-                  </span>
-                </li>
-              ))}
-              {submissions.length === 0 && <p className="text-gray-500">No submissions found.</p>}
-            </ul>
+          <div className="table-wrap">
+            {submissions.length === 0 ? (
+              <div className="empty-state">
+                <p className="empty-state-title">No submissions yet</p>
+                <p className="empty-state-desc">
+                  Submissions will appear here once interns submit task work.
+                </p>
+              </div>
+            ) : (
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Intern</th>
+                    <th>Task</th>
+                    <th>Submitted</th>
+                    <th>Review Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {submissions.map((submission) => {
+                    const intern = submission.intern_id
+                      ? internById.get(submission.intern_id)
+                      : undefined
+                    const task = submission.task_id
+                      ? taskById.get(submission.task_id)
+                      : undefined
+                    return (
+                      <tr key={submission.id}>
+                        <td className="cell-primary">
+                          {intern ? intern.name : 'Unknown intern'}
+                        </td>
+                        <td>{task ? task.title : submission.file_path || '—'}</td>
+                        <td>
+                          {submission.submitted_at
+                            ? new Date(submission.submitted_at).toLocaleDateString()
+                            : '—'}
+                        </td>
+                        <td>
+                          <StatusBadge
+                            value={submission.graded ? 'graded' : 'pending'}
+                          />
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            )}
           </div>
         )}
-      </main>
+      </div>
     </div>
   )
 }

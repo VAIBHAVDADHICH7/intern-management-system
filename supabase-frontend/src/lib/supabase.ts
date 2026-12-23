@@ -1,23 +1,26 @@
 /**
  * Supabase Client Configuration
  *
- * TODO: Replace these with your actual Supabase project URLs
- * When you run `supabase start` or create a project at supabase.co,
- * update the VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY env vars.
+ * Reads Vite environment variables from .env.local:
+ * - VITE_SUPABASE_URL
+ * - VITE_SUPABASE_PUBLISHABLE_KEY (falls back to VITE_SUPABASE_ANON_KEY)
  */
 import { createClient } from '@supabase/supabase-js'
 
-// These should be set as environment variables in your .env file:
-// VITE_SUPABASE_URL=your-project-url
-// VITE_SUPABASE_ANON_KEY=your-anon-key
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL
+const supabasePublishableKey =
+  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+  import.meta.env.VITE_SUPABASE_ANON_KEY
 
-export const supabase = createClient(
-  import.meta.env.VITE_SUPABASE_URL,
-  import.meta.env.VITE_SUPABASE_ANON_KEY,
-  {
-    auth: {
-      persistSession: true,
-      flowType: 'pkce',
-    },
-  }
-)
+if (!supabaseUrl || !supabasePublishableKey) {
+  throw new Error(
+    'Missing VITE_SUPABASE_URL or VITE_SUPABASE_PUBLISHABLE_KEY in .env.local'
+  )
+}
+
+export const supabase = createClient(supabaseUrl, supabasePublishableKey, {
+  auth: {
+    persistSession: true,
+    flowType: 'pkce',
+  },
+})

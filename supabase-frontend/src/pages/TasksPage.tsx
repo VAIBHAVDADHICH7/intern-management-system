@@ -1,252 +1,443 @@
-import { useState, useEffect } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMemo, useState, type FormEvent } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  MagnifyingGlassIcon,
+  PlusIcon,
+  ReloadIcon,
+  TrashIcon,
+} from '@radix-ui/react-icons'
 import { supabase } from '../lib/supabase'
+import { taskSchema } from '../lib/validation'
+import type { Intern, Task, TaskStatus } from '../types/database'
+import { StatusBadge } from '../components/StatusBadge'
+import { AlertBanner } from '../components/AlertBanner'
 
 export default function TasksPage() {
-  const [tasks, setTasks] = useState<any[]>([])
-  const { user } = useAuthState()
+  const queryClient = useQueryClient()
+
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
-  const [selectedIntern, setSelectedIntern] = useState<any>(null)
-  const [internName, setInternName] = useState('')
-  const [internEmail, setInternEmail] = useState('')
-  const [interns, setInterns] = useState<any[]>([])
+  const [selectedInternId, setSelectedInternId] = useState('')
+  const [dueDate, setDueDate] = useState('')
 
-  // Fetch tasks and interns
-  const { data: tasksData, refetch } = useQuery({
+  const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState<'all' | TaskStatus>('all')
+  const [feedback, setFeedback] = useState<{
+    variant: 'error' | 'success' | 'warning'
+    text: string
+  } | null>(null)
+
+  const tasksQuery = useQuery({
     queryKey: ['tasks'],
     queryFn: async () => {
       const { data, error } = await supabase.from('tasks').select('*')
       if (error) throw error
-      return data as any[]
+      return (data ?? []) as Task[]
     },
   })
 
-  useEffect(() => {
-    setTasks(tasksData || [])
-  }, [tasksData])
-
-  // Fetch interns
-  useEffect(() => {
-    fetchInterns()
-  }, [])
-
-  const fetchInterns = async () => {
-    const { data, error } = await supabase.from('interns').select('*')
-    if (error) throw error
-    setInterns(data as any[])
-  }
-
-  // Create task mutation
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const { error } = await supabase
-      .from('tasks')
-      .insert([{ title, description, assigned_to: user, due_date: null, status: 'open' }])
-    if (error) throw error
-    refetch()
-    setTitle('')
-    setDescription('')
-
-    // Send welcome email to the selected intern
-    if (selectedIntern && internEmail && internName) {
-      try {
-        await sendAssignmentEmail({
-          internEmail,
-          internName,
-          taskTitle: title,
-          taskDescription: description,
-          dueDate: ''
-        })
-      } catch (err) {
-        console.error('Failed to send assignment email:', err)
-      }
-    }
-  }
-
-  // Update task status
-  const handleUpdateStatus = async (taskId: string, newStatus: string) => {
-    const { error } = await supabase
-      .from('tasks')
-      .update({ status: newStatus })
-      .eq('id', taskId)
-    if (error) throw error
-    refetch()
-  }
-
-  // Delete task
-  const handleDelete = async (taskId: string) => {
-    const { error } = await supabase.from('tasks').delete().eq('id', taskId)
-    if (error) throw error
-    refetch()
-  }
-
-  // Send task assignment email mutation
-  const { mutate: sendAssignmentEmail, isPending: isSendingEmail } = useMutation({
-    mutationFn: async ({ internEmail, internName, taskTitle, taskDescription, dueDate }: {
-      internEmail: string
-      internName: string
-      taskTitle: string
-      taskDescription: string
-      dueDate: string
-    }) => {
-      const { data, error } = await supabase.functions.invoke('send-task-assignment-email', {
-        body: { internEmail, internName, taskTitle, taskDescription, dueDate }
-      })
+  const internsQuery = useQuery({
+    queryKey: ['interns'],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from('interns')
+        .select('*')
+        .order('name', { ascending: true })
       if (error) throw error
-      return data
-    }
+      return (data ?? []) as Intern[]
+    },
   })
 
-  return (
-    <div className="tasks-page min-h-screen">
-      <div className="max-w-7xl mx-auto p-6">
-        <header className="mb-8">
-          <h1 className="text-3xl font-bold">Manage Tasks</h1>
-          <p className="text-gray-600 mt-2">Assign and track tasks for interns</p>
-        </header>
+  const interns = useMemo(() => internsQuery.data ?? [], [internsQuery.data])
+  const internById = useMemo(
+    () => new Map(interns.map((intern) => [intern.id, intern])),
+    [interns]
+  )
 
-        {/* Add Task Form */}
-        <div className="bg-white rounded-lg p-6 shadow mb-8">
-          <h2 className="text-lg font-medium mb-4">Assign New Task</h2>
-          <form onSubmit={handleCreate} className="space-y-4">
+  const createTaskMutation = useMutation({
+    mutationFn: async (payload: {
+      title: string
+      description: string | null
+      assigned_to: string | null
+      due_date: string | null
+    }) => {
+      const { error } = await supabase.from('tasks').insert([
+        {
+          title: payload.title,
+          description: payload.description,
+          assigned_to: payload.assigned_to,
+          due_date: payload.due_date,
+          status: 'open',
+        },
+      ])
+      if (error) throw error
+
+      const assignee = payload.assigned_to
+        ? internById.get(payload.assigned_to)
+        : undefined
+      if (assignee) {
+        try {
+          await supabase.functions.invoke('send-task-assignment-email', {
+            body: {
+              internEmail: assignee.email,
+              internName: assignee.name,
+              taskTitle: payload.title,
+              taskDescription: payload.description ?? '',
+              dueDate: payload.due_date ?? '',
+            },
+          })
+        } catch (err) {
+          console.warn('Task assignment email skipped:', err)
+        }
+      }
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      void queryClient.invalidateQueries({ queryKey: ['dashboard-tasks'] })
+      setTitle('')
+      setDescription('')
+      setSelectedInternId('')
+      setDueDate('')
+      setFeedback({ variant: 'success', text: 'Task created successfully.' })
+    },
+    onError: (err) => {
+      setFeedback({
+        variant: 'error',
+        text: err instanceof Error ? err.message : 'Failed to create task.',
+      })
+    },
+  })
+
+  const updateStatusMutation = useMutation({
+    mutationFn: async (payload: { id: string; status: TaskStatus }) => {
+      const { error } = await supabase
+        .from('tasks')
+        .update({ status: payload.status })
+        .eq('id', payload.id)
+      if (error) throw error
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      void queryClient.invalidateQueries({ queryKey: ['dashboard-tasks'] })
+    },
+    onError: (err) => {
+      setFeedback({
+        variant: 'error',
+        text: err instanceof Error ? err.message : 'Failed to update task status.',
+      })
+    },
+  })
+
+  const deleteTaskMutation = useMutation({
+    mutationFn: async (id: string) => {
+      const { error } = await supabase.from('tasks').delete().eq('id', id)
+      if (error) throw error
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      void queryClient.invalidateQueries({ queryKey: ['dashboard-tasks'] })
+      setFeedback({ variant: 'success', text: 'Task deleted.' })
+    },
+    onError: (err) => {
+      setFeedback({
+        variant: 'error',
+        text: err instanceof Error ? err.message : 'Failed to delete task.',
+      })
+    },
+  })
+
+  const handleCreate = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    setFeedback(null)
+
+    const parsed = taskSchema.safeParse({
+      title,
+      description: description || undefined,
+      assigned_to: selectedInternId || undefined,
+      due_date: dueDate || undefined,
+    })
+    if (!parsed.success) {
+      setFeedback({
+        variant: 'error',
+        text: parsed.error.issues[0]?.message ?? 'Invalid task details.',
+      })
+      return
+    }
+
+    createTaskMutation.mutate({
+      title: parsed.data.title,
+      description: parsed.data.description || null,
+      assigned_to: parsed.data.assigned_to || null,
+      due_date: parsed.data.due_date || null,
+    })
+  }
+
+  const handleDelete = (task: Task) => {
+    if (!window.confirm(`Delete task "${task.title}"?`)) return
+    setFeedback(null)
+    deleteTaskMutation.mutate(task.id)
+  }
+
+  const filteredTasks = useMemo(() => {
+    const list = tasksQuery.data ?? []
+    const needle = search.trim().toLowerCase()
+    return list.filter((task) => {
+      const matchesStatus =
+        statusFilter === 'all' || task.status === statusFilter
+      const assigneeName = task.assigned_to
+        ? internById.get(task.assigned_to)?.name ?? ''
+        : ''
+      const matchesSearch =
+        !needle ||
+        task.title.toLowerCase().includes(needle) ||
+        (task.description ?? '').toLowerCase().includes(needle) ||
+        assigneeName.toLowerCase().includes(needle)
+      return matchesStatus && matchesSearch
+    })
+  }, [tasksQuery.data, search, statusFilter, internById])
+
+  return (
+    <div>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Manage Tasks</h1>
+          <p className="page-description">
+            Assign deliverables to interns, set due dates, and track progress
+          </p>
+        </div>
+      </div>
+
+      {feedback && (
+        <AlertBanner variant={feedback.variant}>{feedback.text}</AlertBanner>
+      )}
+
+      {tasksQuery.error && (
+        <AlertBanner variant="warning">
+          Could not load tasks:{' '}
+          {tasksQuery.error instanceof Error
+            ? tasksQuery.error.message
+            : 'Please verify the tasks table exists.'}
+        </AlertBanner>
+      )}
+
+      <div className="two-col-layout">
+        <div className="card">
+          <div className="card-header">
             <div>
-              <label className="block text-sm font-medium mb-2">Title</label>
-              <input
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                className="w-full p-2 border rounded"
-                required
-              />
+              <h2 className="card-title">Assign New Task</h2>
+              <p className="card-subtitle">
+                Notifies the assigned intern via Edge Function if selected
+              </p>
             </div>
-            <div>
-              <label className="block text-sm font-medium mb-2">Description</label>
-              <textarea
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                className="w-full p-2 border rounded resize-y"
-                rows={3}
-              ></textarea>
-            </div>
-            <div>
-              <label className="block text-sm font-medium mb-2">Assigned Intern</label>
-              <select
-                value={selectedIntern?.name || ''}
-                onChange={(e) => {
-                  const intern = interns.find((i: any) => i.name === e.target.value)
-                  if (intern) {
-                    setSelectedIntern(intern)
-                    setInternName(intern.name)
-                    setInternEmail(intern.email)
-                  } else {
-                    setSelectedIntern(null)
-                    setInternName('')
-                    setInternEmail('')
-                  }
-                }}
-                className="w-full p-2 border rounded"
+          </div>
+          <div className="card-body">
+            <form onSubmit={handleCreate} className="form-stack" noValidate>
+              <div className="form-field">
+                <label htmlFor="task-title" className="form-label">
+                  Title
+                </label>
+                <input
+                  id="task-title"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="Build onboarding checklist"
+                  className="input"
+                  required
+                />
+              </div>
+
+              <div className="form-field">
+                <label htmlFor="task-description" className="form-label">
+                  Description
+                </label>
+                <textarea
+                  id="task-description"
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="Outline expected deliverables and acceptance criteria..."
+                  className="textarea"
+                />
+              </div>
+
+              <div className="form-field">
+                <label htmlFor="task-assignee" className="form-label">
+                  Assigned Intern
+                </label>
+                <select
+                  id="task-assignee"
+                  value={selectedInternId}
+                  onChange={(e) => setSelectedInternId(e.target.value)}
+                  className="select"
+                >
+                  <option value="">Unassigned</option>
+                  {interns.map((intern) => (
+                    <option key={intern.id} value={intern.id}>
+                      {intern.name} ({intern.email})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="form-field">
+                <label htmlFor="task-due-date" className="form-label">
+                  Due Date (optional)
+                </label>
+                <input
+                  id="task-due-date"
+                  type="date"
+                  value={dueDate}
+                  onChange={(e) => setDueDate(e.target.value)}
+                  className="input"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={createTaskMutation.isPending}
+                className="btn btn-primary btn-block"
               >
-                <option value="">Select an intern</option>
-                {interns.map((intern: any) => (
-                  <option key={intern.id} value={intern.name}>
-                    {intern.name} ({intern.email})
-                  </option>
-                ))}
-              </select>
-            </div>
-            <button type="submit" className="w-full py-2 bg-blue-600 text-white rounded">
-              Assign Task
-            </button>
-            {isSendingEmail && <p className="mt-2 text-sm text-blue-600">Sending email...</p>}
-          </form>
+                {createTaskMutation.isPending ? (
+                  <ReloadIcon className="spin" />
+                ) : (
+                  <PlusIcon />
+                )}
+                {createTaskMutation.isPending ? 'Assigning...' : 'Assign Task'}
+              </button>
+            </form>
+          </div>
         </div>
 
-        {/* Tasks Table */}
-        <div className="bg-white rounded-lg p-6 shadow">
-          <h2 className="text-lg font-medium mb-4">Tasks List</h2>
-          {tasks.length === 0 ? (
-            <p className="text-gray-500">No tasks found.</p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full collapse">
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Tasks ({filteredTasks.length})</h2>
+              <p className="card-subtitle">Update progress inline or filter by status</p>
+            </div>
+          </div>
+
+          <div style={{ padding: '14px 22px', borderBottom: '1px solid var(--border-color)' }}>
+            <div className="toolbar">
+              <div className="search-box">
+                <MagnifyingGlassIcon className="search-icon" />
+                <input
+                  type="search"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search tasks or assignees..."
+                  className="input search-input"
+                  aria-label="Search tasks"
+                />
+              </div>
+
+              <div className="segmented" role="group" aria-label="Filter by task status">
+                {(['all', 'open', 'in-progress', 'completed'] as const).map(
+                  (item) => (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => setStatusFilter(item)}
+                      className={`segmented-btn ${statusFilter === item ? 'is-active' : ''}`}
+                      style={{ textTransform: 'capitalize' }}
+                    >
+                      {item}
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="table-wrap">
+            {tasksQuery.isLoading ? (
+              <div className="empty-state">
+                <ReloadIcon className="spin" /> Loading tasks...
+              </div>
+            ) : filteredTasks.length === 0 ? (
+              <div className="empty-state">
+                <p className="empty-state-title">No tasks found</p>
+                <p className="empty-state-desc">
+                  Create a task or change the active status filter.
+                </p>
+              </div>
+            ) : (
+              <table className="data-table">
                 <thead>
-                  <tr className="border-b border-gray-200">
-                    <th className="text-left p-2 font-medium">Title</th>
-                    <th className="text-left p-2 font-medium">Assigned To</th>
-                    <th className="text-left p-2 font-medium">Status</th>
-                    <th className="text-left p-2 font-medium">Actions</th>
+                  <tr>
+                    <th>Task</th>
+                    <th>Assigned To</th>
+                    <th>Due Date</th>
+                    <th>Status</th>
+                    <th style={{ textAlign: 'right' }}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {tasks.map((task: any) => (
-                    <tr key={task.id} className="border-b border-gray-200 hover:bg-gray-50">
-                      <td className="p-2 font-medium">{task.title}</td>
-                      <td className="p-2">
-                        {task.assigned_to ? (
-                          <span>{task.interns?.name || 'Unknown'}</span>
-                        ) : (
-                          <span className="text-gray-500">Unassigned</span>
-                        )}
-                      </td>
-                      <td className="p-2">
-                        <span
-                          className={`inline-block px-2 py-1 rounded text-xs ${task.status === 'open' ? 'bg-blue-100 text-blue-800' : task.status === 'in-progress' ? 'bg-yellow-100 text-yellow-800' : 'bg-green-100 text-green-800'}`}
-                        >
-                          {task.status}
-                        </span>
-                      </td>
-                      <td className="p-2">
-                        <button
-                          onClick={() => handleUpdateStatus(task.id, 'in-progress')}
-                          className="underline text-yellow-600 cursor-pointer mr-2"
-                        >
-                          In Progress
-                        </button>
-                        <button
-                          onClick={() => handleUpdateStatus(task.id, 'completed')}
-                          className="underline text-green-600 cursor-pointer"
-                        >
-                          Completed
-                        </button>
-                        <button
-                          onClick={() => handleDelete(task.id)}
-                          className="underline text-red-600 cursor-pointer"
-                        >
-                          Delete
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredTasks.map((task) => {
+                    const assignee = task.assigned_to
+                      ? internById.get(task.assigned_to)
+                      : undefined
+                    return (
+                      <tr key={task.id}>
+                        <td>
+                          <div className="cell-primary">{task.title}</div>
+                          {task.description && (
+                            <div className="cell-secondary">{task.description}</div>
+                          )}
+                        </td>
+                        <td>
+                          {assignee ? (
+                            <div>
+                              <div style={{ fontWeight: 500 }}>{assignee.name}</div>
+                              <div className="cell-secondary">{assignee.email}</div>
+                            </div>
+                          ) : (
+                            <span style={{ color: 'var(--text-muted)' }}>
+                              Unassigned
+                            </span>
+                          )}
+                        </td>
+                        <td>{task.due_date || '—'}</td>
+                        <td>
+                          <StatusBadge value={task.status || 'open'} />
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <div className="row-actions">
+                            <select
+                              aria-label={`Change status for ${task.title}`}
+                              className="select"
+                              style={{ width: 'auto', padding: '4px 8px', fontSize: 12.5 }}
+                              value={task.status || 'open'}
+                              disabled={updateStatusMutation.isPending}
+                              onChange={(e) =>
+                                updateStatusMutation.mutate({
+                                  id: task.id,
+                                  status: e.target.value as TaskStatus,
+                                })
+                              }
+                            >
+                              <option value="open">Open</option>
+                              <option value="in-progress">In Progress</option>
+                              <option value="completed">Completed</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(task)}
+                              disabled={deleteTaskMutation.isPending}
+                              className="btn btn-danger-outline btn-sm"
+                              aria-label={`Delete ${task.title}`}
+                            >
+                              <TrashIcon />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })}
                 </tbody>
               </table>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </div>
     </div>
   )
-}
-
-// Helper hook for auth state
-function useAuthState() {
-  const [user, setUser] = useState<string | null>(null)
-  const [session, setSession] = useState<any>(null)
-
-  useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session)
-      setUser(data.session?.user?.id ?? null)
-    })
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      setSession(session)
-      setUser(session?.user?.id ?? null)
-    })
-
-    return () => subscription.unsubscribe()
-  }, [])
-
-  return { user, session }
 }

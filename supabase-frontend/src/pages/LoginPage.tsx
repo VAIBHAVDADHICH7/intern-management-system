@@ -1,7 +1,14 @@
 import { useState } from 'react'
+import type { NavigateFunction } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 
-export default function LoginPage({ navigate, onLogin, onSignup }) {
+interface LoginPageProps {
+  navigate: NavigateFunction
+  onLogin: () => void
+  onSignup: () => void
+}
+
+export default function LoginPage({ navigate, onLogin, onSignup }: LoginPageProps) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [message, setMessage] = useState('')
@@ -13,7 +20,7 @@ export default function LoginPage({ navigate, onLogin, onSignup }) {
     } else {
       setMessage('Logged in successfully')
       navigate('/dashboard')
-      onLogin?.()
+      onLogin()
     }
   }
 
@@ -26,7 +33,7 @@ export default function LoginPage({ navigate, onLogin, onSignup }) {
       setMessage('Signup failed: ' + error.message)
     } else {
       setMessage('Signup successful! Check email for verification link.')
-      onSignup?.()
+      onSignup()
     }
   }
 

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { supabase } from '../lib/supabase'
 
 interface InternMetrics {
@@ -21,19 +21,32 @@ interface SubmissionStats {
   pending: number
 }
 
-export default function Dashboard({
-  interns,
-  tasks,
-  submissions,
-  navigate,
-}: {
-  interns: any[]
-  tasks: any[]
-  submissions: any[]
-  navigate: any
-}) {
+export default function Dashboard() {
   const [view, setView] = useState<'interns' | 'tasks' | 'submissions'>('interns')
-  const queryClient = useQueryClient()
+  const { data: interns = [] } = useQuery({
+    queryKey: ['dashboard-interns'],
+    queryFn: async () => {
+      const { data, error } = await supabase.from('interns').select('*')
+      if (error) throw error
+      return data
+    },
+  })
+  const { data: tasks = [] } = useQuery({
+    queryKey: ['dashboard-tasks'],
+    queryFn: async () => {
+      const { data, error } = await supabase.from('tasks').select('*')
+      if (error) throw error
+      return data
+    },
+  })
+  const { data: submissions = [] } = useQuery({
+    queryKey: ['dashboard-submissions'],
+    queryFn: async () => {
+      const { data, error } = await supabase.from('submissions').select('*')
+      if (error) throw error
+      return data
+    },
+  })
 
   // Compute metrics
   const metrics = {

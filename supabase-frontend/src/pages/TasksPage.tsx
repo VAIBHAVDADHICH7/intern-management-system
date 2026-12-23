@@ -1,19 +1,10 @@
 import { useState, useEffect } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { useForm } from 'react-hook-form'
-import { z } from 'zod'
-import { zodResolver } from '@hookform/resolvers/zod'
-import { useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 
-export default function TasksPage({
-  navigate,
-}: {
-  navigate: any
-}) {
+export default function TasksPage() {
   const [tasks, setTasks] = useState<any[]>([])
   const { user } = useAuthState()
-  const queryClient = useQueryClient()
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
   const [selectedIntern, setSelectedIntern] = useState<any>(null)
@@ -249,7 +240,7 @@ function useAuthState() {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((event, session) => {
+    } = supabase.auth.onAuthStateChange((_event, session) => {
       setSession(session)
       setUser(session?.user?.id ?? null)
     })

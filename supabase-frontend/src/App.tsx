@@ -23,7 +23,7 @@ function App() {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((event, session) => {
+    } = supabase.auth.onAuthStateChange((_event, session) => {
       if (session?.user) {
         setAuthenticated(true)
       } else {
@@ -86,9 +86,9 @@ function App() {
       </nav>
 
       <main className="max-w-7xl mx-auto p-6">
-        {section === 'dashboard' && <Dashboard navigate={navigate} />}
-        {section === 'interns' && <InternsPage navigate={navigate} />}
-        {section === 'tasks' && <TasksPage navigate={navigate} />}
+        {section === 'dashboard' && <Dashboard />}
+        {section === 'interns' && <InternsPage />}
+        {section === 'tasks' && <TasksPage />}
         {section === 'submissions' && <LoginPage navigate={navigate} onLogin={() => setSection('submissions')} onSignup={() => {}} />}
       </main>
     </div>

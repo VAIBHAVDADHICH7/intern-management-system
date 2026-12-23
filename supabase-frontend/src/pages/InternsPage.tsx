@@ -1,19 +1,8 @@
 import { useState, useEffect } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '../lib/supabase'
-import { useNavigate } from 'react-router-dom'
-import { useForm } from 'react-hook-form'
-import { z } from 'zod'
-import { zodResolver } from '@hookform/resolvers/zod'
 
-export default function InternsPage({
-  navigate,
-}: {
-  navigate: any
-}) {
+export default function InternsPage() {
   const [interns, setInterns] = useState<any[]>([])
-  const { user } = useAuthState()
-  const queryClient = useQueryClient()
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [isSendingWelcomeEmail, setIsSendingWelcomeEmail] = useState(false)
@@ -216,28 +205,4 @@ export default function InternsPage({
       </div>
     </div>
   )
-}
-
-// Helper hook for auth state
-function useAuthState() {
-  const [user, setUser] = useState<string | null>(null)
-  const [session, setSession] = useState<any>(null)
-
-  useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session)
-      setUser(data.session?.user?.id ?? null)
-    })
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((event, session) => {
-      setSession(session)
-      setUser(session?.user?.id ?? null)
-    })
-
-    return () => subscription.unsubscribe()
-  }, [])
-
-  return { user, session }
 }

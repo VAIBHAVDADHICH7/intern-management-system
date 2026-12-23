@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '../lib/supabase'
 import { useNavigate } from 'react-router-dom'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { zodResolver } from '@hookform/resolvers/zod'
+import { useMutation } from '@tanstack/react-query'
 
 export default function InternsPage({
   navigate,
@@ -16,6 +17,7 @@ export default function InternsPage({
   const queryClient = useQueryClient()
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
+  const [isSendingWelcomeEmail, setIsSendingWelcomeEmail] = useState(false)
 
   // Fetch interns
   useEffect(() => {
@@ -38,6 +40,18 @@ export default function InternsPage({
     fetchInterns()
     setName('')
     setEmail('')
+
+    // Send welcome email to the new intern
+    if (email) {
+      setIsSendingWelcomeEmail(true)
+      try {
+        await sendWelcomeEmail({ email, name })
+      } catch (err) {
+        console.error('Failed to send welcome email:', err)
+      } finally {
+        setIsSendingWelcomeEmail(false)
+      }
+    }
   }
 
   // Delete intern
@@ -61,6 +75,17 @@ export default function InternsPage({
     fetchInterns()
     setEditingId(null)
   }
+
+  // Send welcome email mutation
+  const { mutate: sendWelcomeEmail, isPending: isSendingWelcomeEmailMutation } = useMutation({
+    mutationFn: async ({ email, name }: { email: string; name: string }) => {
+      const { data, error } = await supabase.functions.invoke('send-welcome-email', {
+        body: { email, name }
+      })
+      if (error) throw error
+      return data
+    }
+  })
 
   return (
     <div className="interns-page min-h-screen">
@@ -99,6 +124,7 @@ export default function InternsPage({
             >
               Add Intern
             </button>
+            {isSendingWelcomeEmail && <p className="mt-2 text-sm text-blue-600">Sending welcome email...</p>}
           </form>
         </div>
 

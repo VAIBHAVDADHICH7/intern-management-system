@@ -1,20 +1,25 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  DownloadIcon,
   MagnifyingGlassIcon,
   PlusIcon,
   ReloadIcon,
   TrashIcon,
+  UploadIcon,
 } from '@radix-ui/react-icons'
 import { supabase } from '../lib/supabase'
+import { downloadCsv } from '../lib/csv'
 import { taskSchema } from '../lib/validation'
 import type { Intern, Task, TaskStatus } from '../types/database'
 import { StatusBadge } from '../components/StatusBadge'
 import { AlertBanner } from '../components/AlertBanner'
+import { BulkImportModal } from '../components/BulkImportModal'
 
 export default function TasksPage() {
   const queryClient = useQueryClient()
 
+  const [todayIso] = useState(() => new Date().toISOString().slice(0, 10))
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
   const [selectedInternId, setSelectedInternId] = useState('')
@@ -22,6 +27,9 @@ export default function TasksPage() {
 
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<'all' | TaskStatus>('all')
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [bulkAssigneeId, setBulkAssigneeId] = useState('')
+  const [isBulkImportOpen, setIsBulkImportOpen] = useState(false)
   const [feedback, setFeedback] = useState<{
     variant: 'error' | 'success' | 'warning'
     text: string
@@ -49,6 +57,7 @@ export default function TasksPage() {
   })
 
   const interns = useMemo(() => internsQuery.data ?? [], [internsQuery.data])
+  const allTasks = useMemo(() => tasksQuery.data ?? [], [tasksQuery.data])
   const internById = useMemo(
     () => new Map(interns.map((intern) => [intern.id, intern])),
     [interns]
@@ -146,6 +155,54 @@ export default function TasksPage() {
     },
   })
 
+  const bulkUpdateMutation = useMutation({
+    mutationFn: async (payload: {
+      ids: string[]
+      patch: Partial<Pick<Task, 'status' | 'assigned_to'>>
+      message: string
+    }) => {
+      const { error } = await supabase
+        .from('tasks')
+        .update(payload.patch)
+        .in('id', payload.ids)
+      if (error) throw error
+    },
+    onSuccess: (_, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      void queryClient.invalidateQueries({ queryKey: ['dashboard-tasks'] })
+      setSelectedIds([])
+      setFeedback({ variant: 'success', text: vars.message })
+    },
+    onError: (err) => {
+      setFeedback({
+        variant: 'error',
+        text: err instanceof Error ? err.message : 'Bulk task update failed.',
+      })
+    },
+  })
+
+  const bulkDeleteMutation = useMutation({
+    mutationFn: async (ids: string[]) => {
+      const { error } = await supabase.from('tasks').delete().in('id', ids)
+      if (error) throw error
+    },
+    onSuccess: (_, ids) => {
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      void queryClient.invalidateQueries({ queryKey: ['dashboard-tasks'] })
+      setSelectedIds([])
+      setFeedback({
+        variant: 'success',
+        text: `Deleted ${ids.length} selected task(s).`,
+      })
+    },
+    onError: (err) => {
+      setFeedback({
+        variant: 'error',
+        text: err instanceof Error ? err.message : 'Bulk delete failed.',
+      })
+    },
+  })
+
   const handleCreate = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     setFeedback(null)
@@ -179,9 +236,8 @@ export default function TasksPage() {
   }
 
   const filteredTasks = useMemo(() => {
-    const list = tasksQuery.data ?? []
     const needle = search.trim().toLowerCase()
-    return list.filter((task) => {
+    return allTasks.filter((task) => {
       const matchesStatus =
         statusFilter === 'all' || task.status === statusFilter
       const assigneeName = task.assigned_to
@@ -194,7 +250,57 @@ export default function TasksPage() {
         assigneeName.toLowerCase().includes(needle)
       return matchesStatus && matchesSearch
     })
-  }, [tasksQuery.data, search, statusFilter, internById])
+  }, [allTasks, search, statusFilter, internById])
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
+  const allFilteredSelected =
+    filteredTasks.length > 0 &&
+    filteredTasks.every((task) => selectedSet.has(task.id))
+
+  const toggleSelectAll = () => {
+    if (allFilteredSelected) {
+      setSelectedIds([])
+    } else {
+      setSelectedIds(filteredTasks.map((task) => task.id))
+    }
+  }
+
+  const toggleRow = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    )
+  }
+
+  const handleExportCsv = () => {
+    downloadCsv(
+      'tasks-export.csv',
+      ['id', 'title', 'description', 'assignee_email', 'due_date', 'status'],
+      filteredTasks.map((task) => {
+        const assignee = task.assigned_to
+          ? internById.get(task.assigned_to)
+          : undefined
+        return [
+          task.id,
+          task.title,
+          task.description,
+          assignee?.email ?? '',
+          task.due_date,
+          task.status,
+        ]
+      })
+    )
+  }
+
+  const handleBulkDelete = () => {
+    if (selectedIds.length === 0) return
+    if (
+      !window.confirm(`Delete ${selectedIds.length} selected task(s) permanently?`)
+    ) {
+      return
+    }
+    setFeedback(null)
+    bulkDeleteMutation.mutate(selectedIds)
+  }
 
   return (
     <div>
@@ -202,8 +308,31 @@ export default function TasksPage() {
         <div>
           <h1 className="page-title">Manage Tasks</h1>
           <p className="page-description">
-            Assign deliverables to interns, set due dates, and track progress
+            Assign deliverables, bulk import task plans, reassign owners, and export CSVs
           </p>
+        </div>
+
+        <div className="header-actions">
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={handleExportCsv}
+            disabled={filteredTasks.length === 0}
+          >
+            <DownloadIcon />
+            Export CSV
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              setFeedback(null)
+              setIsBulkImportOpen(true)
+            }}
+          >
+            <UploadIcon />
+            Bulk Import CSV
+          </button>
         </div>
       </div>
 
@@ -311,7 +440,9 @@ export default function TasksPage() {
           <div className="card-header">
             <div>
               <h2 className="card-title">Tasks ({filteredTasks.length})</h2>
-              <p className="card-subtitle">Update progress inline or filter by status</p>
+              <p className="card-subtitle">
+                Select tasks to reassign or update status in bulk
+              </p>
             </div>
           </div>
 
@@ -347,6 +478,91 @@ export default function TasksPage() {
             </div>
           </div>
 
+          {selectedIds.length > 0 && (
+            <div className="bulk-bar">
+              <span className="bulk-bar-count">
+                {selectedIds.length} selected
+              </span>
+              <div className="bulk-bar-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={bulkUpdateMutation.isPending}
+                  onClick={() =>
+                    bulkUpdateMutation.mutate({
+                      ids: selectedIds,
+                      patch: { status: 'in-progress' },
+                      message: `Marked ${selectedIds.length} task(s) in-progress.`,
+                    })
+                  }
+                >
+                  In Progress
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={bulkUpdateMutation.isPending}
+                  onClick={() =>
+                    bulkUpdateMutation.mutate({
+                      ids: selectedIds,
+                      patch: { status: 'completed' },
+                      message: `Marked ${selectedIds.length} task(s) completed.`,
+                    })
+                  }
+                >
+                  Complete
+                </button>
+                <select
+                  aria-label="Bulk reassign intern"
+                  className="select"
+                  style={{ width: 'auto', padding: '4px 8px', fontSize: 12.5 }}
+                  value={bulkAssigneeId}
+                  onChange={(e) => {
+                    const nextId = e.target.value
+                    setBulkAssigneeId(nextId)
+                    if (!nextId) return
+                    const internName =
+                      nextId === '__unassign__'
+                        ? 'Unassigned'
+                        : internById.get(nextId)?.name ?? 'intern'
+                    bulkUpdateMutation.mutate({
+                      ids: selectedIds,
+                      patch: {
+                        assigned_to: nextId === '__unassign__' ? null : nextId,
+                      },
+                      message: `Reassigned ${selectedIds.length} task(s) to ${internName}.`,
+                    })
+                    setBulkAssigneeId('')
+                  }}
+                >
+                  <option value="">Reassign to...</option>
+                  <option value="__unassign__">Unassigned</option>
+                  {interns.map((intern) => (
+                    <option key={intern.id} value={intern.id}>
+                      {intern.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="btn btn-danger-outline btn-sm"
+                  disabled={bulkDeleteMutation.isPending}
+                  onClick={handleBulkDelete}
+                >
+                  <TrashIcon />
+                  Delete
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setSelectedIds([])}
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="table-wrap">
             {tasksQuery.isLoading ? (
               <div className="empty-state">
@@ -356,13 +572,21 @@ export default function TasksPage() {
               <div className="empty-state">
                 <p className="empty-state-title">No tasks found</p>
                 <p className="empty-state-desc">
-                  Create a task or change the active status filter.
+                  Create a task, bulk import a CSV, or change the active status filter.
                 </p>
               </div>
             ) : (
               <table className="data-table">
                 <thead>
                   <tr>
+                    <th className="checkbox-cell">
+                      <input
+                        type="checkbox"
+                        checked={allFilteredSelected}
+                        onChange={toggleSelectAll}
+                        aria-label="Select all tasks"
+                      />
+                    </th>
                     <th>Task</th>
                     <th>Assigned To</th>
                     <th>Due Date</th>
@@ -375,8 +599,22 @@ export default function TasksPage() {
                     const assignee = task.assigned_to
                       ? internById.get(task.assigned_to)
                       : undefined
+                    const isOverdue = Boolean(
+                      task.due_date &&
+                        task.status !== 'completed' &&
+                        task.due_date.slice(0, 10) < todayIso
+                    )
+
                     return (
                       <tr key={task.id}>
+                        <td className="checkbox-cell">
+                          <input
+                            type="checkbox"
+                            checked={selectedSet.has(task.id)}
+                            onChange={() => toggleRow(task.id)}
+                            aria-label={`Select ${task.title}`}
+                          />
+                        </td>
                         <td>
                           <div className="cell-primary">{task.title}</div>
                           {task.description && (
@@ -395,7 +633,16 @@ export default function TasksPage() {
                             </span>
                           )}
                         </td>
-                        <td>{task.due_date || '—'}</td>
+                        <td>
+                          {task.due_date ? (
+                            <span className={isOverdue ? 'overdue-text' : undefined}>
+                              {task.due_date}
+                              {isOverdue ? ' (Overdue)' : ''}
+                            </span>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
                         <td>
                           <StatusBadge value={task.status || 'open'} />
                         </td>
@@ -438,6 +685,17 @@ export default function TasksPage() {
           </div>
         </div>
       </div>
+
+      {isBulkImportOpen && (
+        <BulkImportModal
+          entity="tasks"
+          existingInterns={interns}
+          onClose={() => setIsBulkImportOpen(false)}
+          onImported={(summary) =>
+            setFeedback({ variant: 'success', text: summary })
+          }
+        />
+      )}
     </div>
   )
 }

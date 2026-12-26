@@ -1,37 +1,74 @@
-import { serve } from '@hono/node-server'
-import { Hono } from 'hono'
+import { withSupabase } from 'npm:@supabase/server@1'
 
-// Edge function for sending task assignment emails to interns
-// Reads: internEmail, internName, taskTitle, taskDescription, dueDate from request body
-// Writes: JSON response with success status and email content (logged for dev)
-const app = new Hono()
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+}
 
-app.post('/', async (c) => {
-  try {
-    const { internEmail, internName, taskTitle, taskDescription, dueDate } = await c.req.json()
+export default {
+  fetch: withSupabase({ auth: 'user' }, async (req) => {
+    try {
+      const { internEmail, internName, taskTitle, taskDescription, dueDate } =
+        await req.json()
 
-    const emailContent = `
-      <h2>New Task Assigned</h2>
-      <p>${internName}, you have been assigned a new task.</p>
-      <p>Task: ${taskTitle}</p>
-      <p>Description: ${taskDescription}</p>
-      <p>Due Date: ${dueDate}</p>
-      <p>Please log in to your account to view task details and submit your work.</p>
-    `
+      const recipient = String(internEmail ?? '').trim()
+      if (!recipient) {
+        return Response.json(
+          { error: 'internEmail is required.' },
+          { status: 400 }
+        )
+      }
 
-    // For local development, log the email content
-    // In production, this would integrate with SendGrid or AWS SES
-    console.log('=== EMAIL TO SEND ===')
-    console.log(`To: ${internEmail}`)
-    console.log(`Template: task-assignment`)
-    console.log(`Content:\n${emailContent}`)
-    console.log('=== END EMAIL ===')
+      const emailContent = `
+        <h2>New Task Assigned</h2>
+        <p>${escapeHtml(internName || 'Intern')}, you have been assigned a new task.</p>
+        <p><strong>Task:</strong> ${escapeHtml(taskTitle)}</p>
+        <p><strong>Description:</strong> ${escapeHtml(taskDescription || 'No description')}</p>
+        <p><strong>Due Date:</strong> ${escapeHtml(dueDate || 'Not set')}</p>
+        <p>Please sign in to your Intern Portal to view task details and submit your deliverable.</p>
+      `
 
-    return c.json({ success: true, message: 'Email queued successfully', content: emailContent })
-  } catch (error) {
-    console.error('Email sending error:', error)
-    return c.json({ error: error.message }, 500)
-  }
-})
+      const sendgridKey = Deno.env.get('SENDGRID_API_KEY')
+      const fromEmail =
+        Deno.env.get('SENDGRID_FROM_EMAIL') ?? 'no-reply@internhub.local'
+      let mode = 'logged'
 
-serve(app)
+      if (sendgridKey) {
+        const res = await fetch('https://api.sendgrid.com/v3/mail/send', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${sendgridKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            personalizations: [{ to: [{ email: recipient }] }],
+            from: { email: fromEmail, name: 'InternHub' },
+            subject: `New Task Assigned: ${String(taskTitle ?? 'Task')}`,
+            content: [{ type: 'text/html', value: emailContent }],
+          }),
+        })
+        if (!res.ok) {
+          throw new Error(`SendGrid error (${res.status}): ${await res.text()}`)
+        }
+        mode = 'sendgrid'
+      } else {
+        console.log('=== TASK ASSIGNMENT EMAIL (DEV LOG) ===')
+        console.log(`To: ${recipient}`)
+        console.log(emailContent)
+      }
+
+      return Response.json({
+        success: true,
+        mode,
+        message: 'Task assignment email queued successfully',
+        content: emailContent,
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      return Response.json({ error: message }, { status: 500 })
+    }
+  }),
+}

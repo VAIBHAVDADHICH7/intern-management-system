@@ -4,6 +4,8 @@ import {
   CheckCircledIcon,
   ClockIcon,
   Cross2Icon,
+  DownloadIcon,
+  EnvelopeClosedIcon,
   FileTextIcon,
   MagnifyingGlassIcon,
   Pencil1Icon,
@@ -11,6 +13,13 @@ import {
   ReloadIcon,
 } from '@radix-ui/react-icons'
 import { supabase } from '../lib/supabase'
+import { downloadCsv } from '../lib/csv'
+import {
+  formatDeliverableLabel,
+  getSubmissionDownloadUrl,
+  isStorageDeliverable,
+  uploadSubmissionFile,
+} from '../lib/storage'
 import {
   createSubmissionSchema,
   gradeSubmissionSchema,
@@ -24,6 +33,7 @@ export default function SubmissionsPage() {
 
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState<'all' | 'pending' | 'graded'>('all')
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [feedback, setFeedback] = useState<{
     variant: 'error' | 'success'
     text: string
@@ -37,6 +47,7 @@ export default function SubmissionsPage() {
   const [newInternId, setNewInternId] = useState('')
   const [newTaskId, setNewTaskId] = useState('')
   const [newFilePath, setNewFilePath] = useState('')
+  const [newFile, setNewFile] = useState<File | null>(null)
 
   const submissionsQuery = useQuery({
     queryKey: ['submissions'],
@@ -134,17 +145,88 @@ export default function SubmissionsPage() {
     },
   })
 
+  const bulkGradeMutation = useMutation({
+    mutationFn: async (payload: { ids: string[]; graded: boolean }) => {
+      const { error } = await supabase
+        .from('submissions')
+        .update({ graded: payload.graded })
+        .in('id', payload.ids)
+      if (error) throw error
+    },
+    onSuccess: (_, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ['submissions'] })
+      void queryClient.invalidateQueries({ queryKey: ['dashboard-submissions'] })
+      setSelectedIds([])
+      setFeedback({
+        variant: 'success',
+        text: `Updated ${vars.ids.length} submission(s) to ${
+          vars.graded ? 'graded' : 'pending'
+        }.`,
+      })
+    },
+    onError: (err) => {
+      setFeedback({
+        variant: 'error',
+        text: err instanceof Error ? err.message : 'Bulk submission update failed.',
+      })
+    },
+  })
+
+  const reminderMutation = useMutation({
+    mutationFn: async (ids: string[]) => {
+      const targetSubs = submissions.filter((s) => ids.includes(s.id))
+      const recipients = new Map<string, Intern>()
+      for (const sub of targetSubs) {
+        if (!sub.intern_id) continue
+        const intern = internById.get(sub.intern_id)
+        if (intern) recipients.set(intern.id, intern)
+      }
+
+      for (const intern of recipients.values()) {
+        const { error } = await supabase.functions.invoke(
+          'send-submission-reminder-email',
+          {
+            body: { internEmail: intern.email, internName: intern.name },
+          }
+        )
+        if (error) throw error
+      }
+      return recipients.size
+    },
+    onSuccess: (count) => {
+      setFeedback({
+        variant: 'success',
+        text: `Queued reminder email(s) for ${count} intern(s).`,
+      })
+    },
+    onError: (err) => {
+      setFeedback({
+        variant: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Could not send reminder emails (Edge Functions may not be deployed yet).',
+      })
+    },
+  })
+
   const createMutation = useMutation({
     mutationFn: async (payload: {
       intern_id: string
       task_id: string
       file_path: string
+      file: File | null
     }) => {
+      let resolvedPath = payload.file_path
+      if (payload.file) {
+        resolvedPath = await uploadSubmissionFile(payload.file)
+      }
+
       const { error } = await supabase.from('submissions').insert([
         {
           intern_id: payload.intern_id,
           task_id: payload.task_id,
-          file_path: payload.file_path,
+          file_path: resolvedPath,
           graded: false,
         },
       ])
@@ -157,6 +239,7 @@ export default function SubmissionsPage() {
       setNewInternId('')
       setNewTaskId('')
       setNewFilePath('')
+      setNewFile(null)
       setFeedback({ variant: 'success', text: 'Submission logged.' })
     },
     onError: (err) => {
@@ -196,6 +279,41 @@ export default function SubmissionsPage() {
     })
   }, [submissions, filter, search, internById, taskById])
 
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
+  const allFilteredSelected =
+    filteredSubmissions.length > 0 &&
+    filteredSubmissions.every((sub) => selectedSet.has(sub.id))
+
+  const toggleSelectAll = () => {
+    if (allFilteredSelected) {
+      setSelectedIds([])
+    } else {
+      setSelectedIds(filteredSubmissions.map((sub) => sub.id))
+    }
+  }
+
+  const toggleRow = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    )
+  }
+
+  const handleExportCsv = () => {
+    downloadCsv(
+      'submissions-export.csv',
+      ['id', 'intern_name', 'task_title', 'file_path', 'submitted_at', 'graded', 'feedback'],
+      filteredSubmissions.map((sub) => [
+        sub.id,
+        sub.intern_id ? internById.get(sub.intern_id)?.name ?? '' : '',
+        sub.task_id ? taskById.get(sub.task_id)?.title ?? '' : '',
+        sub.file_path,
+        sub.submitted_at,
+        sub.graded,
+        sub.feedback,
+      ])
+    )
+  }
+
   const openReviewModal = (submission: Submission) => {
     setFeedback(null)
     setReviewing(submission)
@@ -226,12 +344,25 @@ export default function SubmissionsPage() {
     })
   }
 
+  const handleOpenDeliverable = async (filePath: string) => {
+    try {
+      const url = await getSubmissionDownloadUrl(filePath)
+      window.open(url, '_blank', 'noopener,noreferrer')
+    } catch (err) {
+      setFeedback({
+        variant: 'error',
+        text: err instanceof Error ? err.message : 'Unable to open stored file.',
+      })
+    }
+  }
+
   const handleCreateSubmission = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
+    const effectivePath = newFilePath.trim() || (newFile ? newFile.name : '')
     const parsed = createSubmissionSchema.safeParse({
       intern_id: newInternId,
       task_id: newTaskId,
-      file_path: newFilePath,
+      file_path: effectivePath,
     })
     if (!parsed.success) {
       setFeedback({
@@ -240,7 +371,7 @@ export default function SubmissionsPage() {
       })
       return
     }
-    createMutation.mutate(parsed.data)
+    createMutation.mutate({ ...parsed.data, file: newFile })
   }
 
   return (
@@ -249,20 +380,32 @@ export default function SubmissionsPage() {
         <div>
           <h1 className="page-title">Submissions</h1>
           <p className="page-description">
-            Review intern deliverables, provide feedback, and mark work as graded
+            Review intern deliverables, grade in bulk, send reminders, and export reports
           </p>
         </div>
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={() => {
-            setFeedback(null)
-            setIsCreateOpen(true)
-          }}
-        >
-          <PlusIcon />
-          Log Submission
-        </button>
+
+        <div className="header-actions">
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={handleExportCsv}
+            disabled={filteredSubmissions.length === 0}
+          >
+            <DownloadIcon />
+            Export CSV
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              setFeedback(null)
+              setIsCreateOpen(true)
+            }}
+          >
+            <PlusIcon />
+            Log Submission
+          </button>
+        </div>
       </div>
 
       {feedback && (
@@ -314,7 +457,9 @@ export default function SubmissionsPage() {
             <h2 className="card-title">
               Submission Queue ({filteredSubmissions.length})
             </h2>
-            <p className="card-subtitle">Click Review to grade and attach feedback</p>
+            <p className="card-subtitle">
+              Select rows for batch grading or click Review for detailed feedback
+            </p>
           </div>
         </div>
 
@@ -347,6 +492,52 @@ export default function SubmissionsPage() {
           </div>
         </div>
 
+        {selectedIds.length > 0 && (
+          <div className="bulk-bar">
+            <span className="bulk-bar-count">
+              {selectedIds.length} selected
+            </span>
+            <div className="bulk-bar-actions">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={bulkGradeMutation.isPending}
+                onClick={() =>
+                  bulkGradeMutation.mutate({ ids: selectedIds, graded: true })
+                }
+              >
+                Mark Graded
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={bulkGradeMutation.isPending}
+                onClick={() =>
+                  bulkGradeMutation.mutate({ ids: selectedIds, graded: false })
+                }
+              >
+                Mark Pending
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={reminderMutation.isPending}
+                onClick={() => reminderMutation.mutate(selectedIds)}
+              >
+                <EnvelopeClosedIcon />
+                Send Reminder
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setSelectedIds([])}
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="table-wrap">
           {submissionsQuery.isLoading ? (
             <div className="empty-state">
@@ -363,6 +554,14 @@ export default function SubmissionsPage() {
             <table className="data-table">
               <thead>
                 <tr>
+                  <th className="checkbox-cell">
+                    <input
+                      type="checkbox"
+                      checked={allFilteredSelected}
+                      onChange={toggleSelectAll}
+                      aria-label="Select all submissions"
+                    />
+                  </th>
                   <th>Intern</th>
                   <th>Task</th>
                   <th>Artifact / Path</th>
@@ -381,6 +580,14 @@ export default function SubmissionsPage() {
                     : undefined
                   return (
                     <tr key={submission.id}>
+                      <td className="checkbox-cell">
+                        <input
+                          type="checkbox"
+                          checked={selectedSet.has(submission.id)}
+                          onChange={() => toggleRow(submission.id)}
+                          aria-label={`Select submission by ${intern?.name ?? 'intern'}`}
+                        />
+                      </td>
                       <td>
                         <div className="cell-primary">
                           {intern ? intern.name : 'Unknown intern'}
@@ -392,7 +599,27 @@ export default function SubmissionsPage() {
                       <td>{task ? task.title : '—'}</td>
                       <td>
                         {submission.file_path ? (
-                          <code>{submission.file_path}</code>
+                          isStorageDeliverable(submission.file_path) ? (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => void handleOpenDeliverable(submission.file_path!)}
+                            >
+                              <DownloadIcon />
+                              {formatDeliverableLabel(submission.file_path)}
+                            </button>
+                          ) : /^https?:\/\//i.test(submission.file_path) ? (
+                            <a
+                              href={submission.file_path}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{ color: 'var(--primary)' }}
+                            >
+                              {submission.file_path}
+                            </a>
+                          ) : (
+                            <code>{submission.file_path}</code>
+                          )
                         ) : (
                           '—'
                         )}
@@ -570,9 +797,27 @@ export default function SubmissionsPage() {
                     id="sub-file-path"
                     value={newFilePath}
                     onChange={(e) => setNewFilePath(e.target.value)}
-                    placeholder="submissions/week-1-report.pdf"
+                    placeholder="submissions/week-1-report.pdf or upload below"
                     className="input"
-                    required
+                    required={!newFile}
+                  />
+                </div>
+
+                <div className="form-field">
+                  <label htmlFor="sub-file-upload" className="form-label">
+                    Or Upload File to Supabase Storage (max 10 MB)
+                  </label>
+                  <input
+                    id="sub-file-upload"
+                    type="file"
+                    className="input"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0] ?? null
+                      setNewFile(file)
+                      if (file && !newFilePath.trim()) {
+                        setNewFilePath(file.name)
+                      }
+                    }}
                   />
                 </div>
 

@@ -2,20 +2,31 @@ import { useMemo, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Cross2Icon,
+  DownloadIcon,
   MagnifyingGlassIcon,
   Pencil1Icon,
   PlusIcon,
   ReloadIcon,
   TrashIcon,
+  UploadIcon,
 } from '@radix-ui/react-icons'
 import { supabase } from '../lib/supabase'
+import { downloadCsv } from '../lib/csv'
 import { internSchema } from '../lib/validation'
-import type { Intern, InternStatus } from '../types/database'
+import type { Intern, InternStatus, SupervisorRecord } from '../types/database'
 import { StatusBadge } from '../components/StatusBadge'
 import { AlertBanner } from '../components/AlertBanner'
+import { BulkImportModal } from '../components/BulkImportModal'
+import { SupervisorAccessPanel } from '../components/SupervisorAccessPanel'
 
-export default function InternsPage() {
+interface InternsPageProps {
+  currentUserEmail?: string | null
+}
+
+export default function InternsPage({ currentUserEmail = null }: InternsPageProps) {
   const queryClient = useQueryClient()
+
+  const [tab, setTab] = useState<'roster' | 'access'>('roster')
 
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
@@ -24,6 +35,8 @@ export default function InternsPage() {
 
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<'all' | InternStatus>('all')
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [isBulkImportOpen, setIsBulkImportOpen] = useState(false)
   const [feedback, setFeedback] = useState<{
     variant: 'error' | 'success' | 'warning'
     text: string
@@ -45,6 +58,25 @@ export default function InternsPage() {
       return (data ?? []) as Intern[]
     },
   })
+
+  const allInterns = useMemo(() => internsQuery.data ?? [], [internsQuery.data])
+
+  const supervisorsQuery = useQuery({
+    queryKey: ['supervisors'],
+    queryFn: async () => {
+      const { data, error } = await supabase.from('supervisors').select('email')
+      if (error) return [] as SupervisorRecord[]
+      return (data ?? []) as SupervisorRecord[]
+    },
+  })
+
+  const supervisorEmailSet = useMemo(
+    () =>
+      new Set(
+        (supervisorsQuery.data ?? []).map((s) => s.email.trim().toLowerCase())
+      ),
+    [supervisorsQuery.data]
+  )
 
   const createMutation = useMutation({
     mutationFn: async (payload: {
@@ -134,6 +166,53 @@ export default function InternsPage() {
     },
   })
 
+  const bulkStatusMutation = useMutation({
+    mutationFn: async (payload: { ids: string[]; status: InternStatus }) => {
+      const { error } = await supabase
+        .from('interns')
+        .update({ status: payload.status })
+        .in('id', payload.ids)
+      if (error) throw error
+    },
+    onSuccess: (_, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ['interns'] })
+      void queryClient.invalidateQueries({ queryKey: ['dashboard-interns'] })
+      setSelectedIds([])
+      setFeedback({
+        variant: 'success',
+        text: `Updated ${vars.ids.length} intern(s) to "${vars.status}".`,
+      })
+    },
+    onError: (err) => {
+      setFeedback({
+        variant: 'error',
+        text: err instanceof Error ? err.message : 'Bulk status update failed.',
+      })
+    },
+  })
+
+  const bulkDeleteMutation = useMutation({
+    mutationFn: async (ids: string[]) => {
+      const { error } = await supabase.from('interns').delete().in('id', ids)
+      if (error) throw error
+    },
+    onSuccess: (_, ids) => {
+      void queryClient.invalidateQueries({ queryKey: ['interns'] })
+      void queryClient.invalidateQueries({ queryKey: ['dashboard-interns'] })
+      setSelectedIds([])
+      setFeedback({
+        variant: 'success',
+        text: `Removed ${ids.length} selected intern(s).`,
+      })
+    },
+    onError: (err) => {
+      setFeedback({
+        variant: 'error',
+        text: err instanceof Error ? err.message : 'Bulk delete failed.',
+      })
+    },
+  })
+
   const handleCreate = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     setFeedback(null)
@@ -152,9 +231,18 @@ export default function InternsPage() {
       return
     }
 
+    const normalizedEmail = parsed.data.email.trim().toLowerCase()
+    if (supervisorEmailSet.has(normalizedEmail)) {
+      setFeedback({
+        variant: 'error',
+        text: `${normalizedEmail} is an authorized Supervisor email and cannot be added as an Intern.`,
+      })
+      return
+    }
+
     createMutation.mutate({
       name: parsed.data.name,
-      email: parsed.data.email,
+      email: normalizedEmail,
       status: parsed.data.status,
       hire_date: parsed.data.hire_date || null,
     })
@@ -192,7 +280,7 @@ export default function InternsPage() {
     updateMutation.mutate({
       id: editingIntern.id,
       name: parsed.data.name,
-      email: parsed.data.email,
+      email: parsed.data.email.trim().toLowerCase(),
       status: parsed.data.status,
     })
   }
@@ -204,9 +292,8 @@ export default function InternsPage() {
   }
 
   const filteredInterns = useMemo(() => {
-    const list = internsQuery.data ?? []
     const needle = search.trim().toLowerCase()
-    return list.filter((intern) => {
+    return allInterns.filter((intern) => {
       const matchesStatus =
         statusFilter === 'all' || intern.status === statusFilter
       const matchesSearch =
@@ -215,18 +302,113 @@ export default function InternsPage() {
         intern.email.toLowerCase().includes(needle)
       return matchesStatus && matchesSearch
     })
-  }, [internsQuery.data, search, statusFilter])
+  }, [allInterns, search, statusFilter])
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
+  const allFilteredSelected =
+    filteredInterns.length > 0 &&
+    filteredInterns.every((intern) => selectedSet.has(intern.id))
+
+  const toggleSelectAll = () => {
+    if (allFilteredSelected) {
+      setSelectedIds([])
+    } else {
+      setSelectedIds(filteredInterns.map((intern) => intern.id))
+    }
+  }
+
+  const toggleRow = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    )
+  }
+
+  const handleExportCsv = () => {
+    downloadCsv(
+      'interns-export.csv',
+      ['id', 'name', 'email', 'status', 'hire_date'],
+      filteredInterns.map((i) => [i.id, i.name, i.email, i.status, i.hire_date])
+    )
+  }
+
+  const handleBulkDelete = () => {
+    if (selectedIds.length === 0) return
+    if (
+      !window.confirm(
+        `Remove ${selectedIds.length} selected intern(s) permanently?`
+      )
+    ) {
+      return
+    }
+    setFeedback(null)
+    bulkDeleteMutation.mutate(selectedIds)
+  }
 
   return (
     <div>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Manage Interns</h1>
+          <h1 className="page-title">Manage Interns & Access</h1>
           <p className="page-description">
-            Maintain your intern roster, onboarding status, and contact information
+            Administer cohort roster, bulk import records, and configure supervisor vs. intern email rules
           </p>
         </div>
+
+        <div className="header-actions">
+          <div className="segmented" role="tablist" aria-label="Directory sections">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'roster'}
+              onClick={() => setTab('roster')}
+              className={`segmented-btn ${tab === 'roster' ? 'is-active' : ''}`}
+            >
+              Intern Roster
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'access'}
+              onClick={() => setTab('access')}
+              className={`segmented-btn ${tab === 'access' ? 'is-active' : ''}`}
+            >
+              Supervisor Emails & Rules
+            </button>
+          </div>
+          {tab === 'roster' && (
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={handleExportCsv}
+                disabled={filteredInterns.length === 0}
+              >
+                <DownloadIcon />
+                Export CSV
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  setFeedback(null)
+                  setIsBulkImportOpen(true)
+                }}
+              >
+                <UploadIcon />
+                Bulk Import CSV
+              </button>
+            </>
+          )}
+        </div>
       </div>
+
+      {tab === 'access' ? (
+        <SupervisorAccessPanel
+          currentUserEmail={currentUserEmail}
+          existingInterns={allInterns}
+        />
+      ) : (
+        <>
 
       {feedback && (
         <AlertBanner variant={feedback.variant}>{feedback.text}</AlertBanner>
@@ -331,7 +513,9 @@ export default function InternsPage() {
               <h2 className="card-title">
                 Intern Directory ({filteredInterns.length})
               </h2>
-              <p className="card-subtitle">Filter by onboarding status or search by name</p>
+              <p className="card-subtitle">
+                Select multiple rows for bulk status changes or removal
+              </p>
             </div>
           </div>
 
@@ -365,6 +549,68 @@ export default function InternsPage() {
             </div>
           </div>
 
+          {selectedIds.length > 0 && (
+            <div className="bulk-bar">
+              <span className="bulk-bar-count">
+                {selectedIds.length} selected
+              </span>
+              <div className="bulk-bar-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={bulkStatusMutation.isPending}
+                  onClick={() =>
+                    bulkStatusMutation.mutate({ ids: selectedIds, status: 'active' })
+                  }
+                >
+                  Set Active
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={bulkStatusMutation.isPending}
+                  onClick={() =>
+                    bulkStatusMutation.mutate({
+                      ids: selectedIds,
+                      status: 'graduated',
+                    })
+                  }
+                >
+                  Set Graduated
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={bulkStatusMutation.isPending}
+                  onClick={() =>
+                    bulkStatusMutation.mutate({
+                      ids: selectedIds,
+                      status: 'inactive',
+                    })
+                  }
+                >
+                  Set Inactive
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger-outline btn-sm"
+                  disabled={bulkDeleteMutation.isPending}
+                  onClick={handleBulkDelete}
+                >
+                  <TrashIcon />
+                  Delete Selected
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setSelectedIds([])}
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="table-wrap">
             {internsQuery.isLoading ? (
               <div className="empty-state">
@@ -374,13 +620,21 @@ export default function InternsPage() {
               <div className="empty-state">
                 <p className="empty-state-title">No matching interns</p>
                 <p className="empty-state-desc">
-                  Try adjusting your search or add a new intern using the form.
+                  Add an intern individually or click Bulk Import CSV above.
                 </p>
               </div>
             ) : (
               <table className="data-table">
                 <thead>
                   <tr>
+                    <th className="checkbox-cell">
+                      <input
+                        type="checkbox"
+                        checked={allFilteredSelected}
+                        onChange={toggleSelectAll}
+                        aria-label="Select all interns"
+                      />
+                    </th>
                     <th>Intern</th>
                     <th>Start Date</th>
                     <th>Status</th>
@@ -390,6 +644,14 @@ export default function InternsPage() {
                 <tbody>
                   {filteredInterns.map((intern) => (
                     <tr key={intern.id}>
+                      <td className="checkbox-cell">
+                        <input
+                          type="checkbox"
+                          checked={selectedSet.has(intern.id)}
+                          onChange={() => toggleRow(intern.id)}
+                          aria-label={`Select ${intern.name}`}
+                        />
+                      </td>
                       <td>
                         <div className="cell-primary">{intern.name}</div>
                         <div className="cell-secondary">{intern.email}</div>
@@ -428,8 +690,24 @@ export default function InternsPage() {
         </div>
       </div>
 
+      {isBulkImportOpen && (
+        <BulkImportModal
+          entity="interns"
+          existingInterns={allInterns}
+          onClose={() => setIsBulkImportOpen(false)}
+          onImported={(summary) =>
+            setFeedback({ variant: 'success', text: summary })
+          }
+        />
+      )}
+
       {editingIntern && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="edit-intern-title">
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-intern-title"
+        >
           <div className="modal-card">
             <div className="modal-header">
               <h3 id="edit-intern-title" className="card-title">
@@ -506,6 +784,8 @@ export default function InternsPage() {
             </div>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   )

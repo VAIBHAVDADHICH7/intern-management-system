@@ -1,12 +1,14 @@
-import { createClient } from '@supabase/supabase-js'
+import { createClient } from 'npm:@supabase/supabase-js@2'
 
-// Admin client with service role key - bypasses RLS
+// Admin client with secret/service role key - bypasses RLS (Edge Runtime only)
 export const supabaseAdmin = createClient(
-  import.meta.env.VITE_SUPABASE_URL,
-  import.meta.env.VITE_SUPABASE_SERVICE_ROLE_KEY,
+  Deno.env.get('SUPABASE_URL') ?? '',
+  Deno.env.get('SUPABASE_SECRET_KEY') ??
+    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ??
+    '',
   {
     auth: {
-      autoSignIn: false,
+      autoRefreshToken: false,
       persistSession: false,
     },
   }

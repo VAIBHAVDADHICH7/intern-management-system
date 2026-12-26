@@ -207,7 +207,19 @@ export default function LoginPage({
           </button>
         </form>
 
-        <div className="auth-footer">
+        <div className="auth-footer" style={{ flexDirection: 'column', gap: 10, alignItems: 'center' }}>
+          <p
+            style={{
+              fontSize: 12.5,
+              color: 'var(--text-muted)',
+              textAlign: 'center',
+              lineHeight: 1.45,
+            }}
+          >
+            Role routing is automatic: emails added to the Intern roster always
+            open the restricted Intern Dashboard; authorized Supervisor emails
+            open the Supervisor Console.
+          </p>
           <ConnectionCheck />
         </div>
       </div>

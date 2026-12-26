@@ -1,33 +1,69 @@
-import { serve } from '@hono/node-server'
-import { Hono } from 'hono'
+import { withSupabase } from 'npm:@supabase/server@1'
 
-// Edge function for sending submission reminder emails
-// Reads: internEmail, internName from request body
-// Writes: JSON response with success status and email content (logged for dev)
-const app = new Hono()
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+}
 
-app.post('/', async (c) => {
-  try {
-    const { internEmail, internName } = await c.req.json()
+export default {
+  fetch: withSupabase({ auth: 'user' }, async (req) => {
+    try {
+      const { internEmail, internName } = await req.json()
+      const recipient = String(internEmail ?? '').trim()
+      if (!recipient) {
+        return Response.json(
+          { error: 'internEmail is required.' },
+          { status: 400 }
+        )
+      }
 
-    const emailContent = `
-      <h2>Submission Reminder</h2>
-      <p>${internName}, this is a reminder about pending submissions.</p>
-      <p>Please check your submissions and provide any necessary feedback.</p>
-    `
+      const emailContent = `
+        <h2>Submission Reminder</h2>
+        <p>${escapeHtml(internName || 'Intern')}, this is a reminder to upload or update your pending task deliverables.</p>
+        <p>Please sign in to your Intern Portal to submit your work for supervisor review.</p>
+      `
 
-    // For local development, log the email content
-    console.log('=== EMAIL TO SEND ===')
-    console.log(`To: ${internEmail}`)
-    console.log(`Template: submission-reminder`)
-    console.log(`Content:\n${emailContent}`)
-    console.log('=== END EMAIL ===')
+      const sendgridKey = Deno.env.get('SENDGRID_API_KEY')
+      const fromEmail =
+        Deno.env.get('SENDGRID_FROM_EMAIL') ?? 'no-reply@internhub.local'
+      let mode = 'logged'
 
-    return c.json({ success: true, message: 'Email queued successfully', content: emailContent })
-  } catch (error) {
-    console.error('Email sending error:', error)
-    return c.json({ error: error.message }, 500)
-  }
-})
+      if (sendgridKey) {
+        const res = await fetch('https://api.sendgrid.com/v3/mail/send', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${sendgridKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            personalizations: [{ to: [{ email: recipient }] }],
+            from: { email: fromEmail, name: 'InternHub' },
+            subject: 'Submission Reminder',
+            content: [{ type: 'text/html', value: emailContent }],
+          }),
+        })
+        if (!res.ok) {
+          throw new Error(`SendGrid error (${res.status}): ${await res.text()}`)
+        }
+        mode = 'sendgrid'
+      } else {
+        console.log('=== SUBMISSION REMINDER EMAIL (DEV LOG) ===')
+        console.log(`To: ${recipient}`)
+        console.log(emailContent)
+      }
 
-serve(app)
+      return Response.json({
+        success: true,
+        mode,
+        message: 'Reminder email queued successfully',
+        content: emailContent,
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      return Response.json({ error: message }, { status: 500 })
+    }
+  }),
+}

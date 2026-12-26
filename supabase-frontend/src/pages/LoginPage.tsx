@@ -57,7 +57,7 @@ export default function LoginPage({
           })
           return
         }
-        navigate('/dashboard')
+        navigate('/', { replace: true })
         onLogin()
       } else {
         const { data, error } = await supabase.auth.signUp({
@@ -72,7 +72,7 @@ export default function LoginPage({
           return
         }
         if (data.session) {
-          navigate('/dashboard')
+          navigate('/', { replace: true })
           onSignup()
         } else {
           setFeedback({
